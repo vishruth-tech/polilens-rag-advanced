@@ -29,11 +29,31 @@ def format_context(context):
     return result
 
 
+def _extract_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+            else:
+                parts.append(str(item))
+        return " ".join(parts).strip()
+    if isinstance(content, dict) and "text" in content:
+        return str(content["text"])
+    return str(content or "")
+
+
 def chat(history):
     if not history:
         return [], "*Retrieved and re-ranked source chunks will appear here...*"
-    last_message = history[-1]["content"]
-    prior = history[:-1]
+    last_message = _extract_text(history[-1].get("content", ""))
+    prior = [
+        {"role": m.get("role", "user"), "content": _extract_text(m.get("content", ""))}
+        for m in history[:-1]
+        if m.get("role") in ("user", "assistant")
+    ]
 
     try:
         answer, context = answer_question(last_message, prior)
@@ -66,8 +86,8 @@ def main():
             "Indexed **76 insurance knowledge-base documents (970 chunks)** covering products "
             "(*Carllm, Rellm, Claimllm, Homellm*), employee profiles (*Avery Lancaster, Alex Chen*), "
             "enterprise contracts, and company overview.\n\n"
-            "**Architecture:** Multi-turn Query Rewriting → Dual-Vector Retrieval (`K=20`) → "
-            "Zero-Shot LLM Re-Ranking (`Top-10`) → Grounded Synthesis.\n\n"
+            "**Architecture:** Multi-turn Query Rewriting → Dual-Vector Retrieval (`K=15`) → "
+            "Zero-Shot LLM Re-Ranking (`Top-8`) → Grounded Synthesis.\n\n"
             "**Click any sample question below to test instantly:**"
         )
 

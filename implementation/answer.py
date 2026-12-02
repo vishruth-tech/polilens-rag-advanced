@@ -21,8 +21,8 @@ ROOT_DIR = Path(__file__).parent.parent
 DB_NAME = str(ROOT_DIR / "preprocessed_db")
 DEMO_DB_NAME = str(ROOT_DIR / "demo_db")
 
-RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "12"))
-FINAL_K = int(os.getenv("FINAL_K", "6"))
+RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "15"))
+FINAL_K = int(os.getenv("FINAL_K", "8"))
 
 retry_policy = dict(
     stop=stop_after_attempt(3),
@@ -61,7 +61,7 @@ def _build_embedder():
     ef = ONNXMiniLM_L6_V2()
     # Warm up ONNX model at startup so first user query is fast
     ef(["warmup"])
-    return lambda text: [float(x) for x in ef([text])[0]]
+    return lambda text: [float(x) for x in ef([str(text)])[0]]
 
 
 _embed_query = _build_embedder()
@@ -146,7 +146,7 @@ IMPORTANT: Respond ONLY with the search query, nothing else.
 # RETRIEVAL
 # -----------------------------
 def fetch_context_unranked(question):
-    vector = _embed_query(question)
+    vector = _embed_query(str(question))
     results = collection.query(query_embeddings=[vector], n_results=RETRIEVAL_K)
     chunks = []
     for doc, meta in zip(results["documents"][0], results["metadatas"][0]):
@@ -175,7 +175,7 @@ def rerank(question, chunks):
     messages = [
         {
             "role": "system",
-            "content": "You are a document re-ranker. Return a JSON object with an 'order' field containing chunk IDs ranked from most to least relevant."
+            "content": "You are a document re-ranker. Return a JSON object with an 'order' field containing ALL chunk IDs ranked from most to least relevant, keeping chunks with pricing, numbers, and specific terms near the top."
         },
         {"role": "user", "content": user_prompt}
     ]

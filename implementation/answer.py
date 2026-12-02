@@ -2,7 +2,6 @@ from openai import OpenAI
 from dotenv import load_dotenv
 from chromadb import PersistentClient
 from pydantic import BaseModel, Field
-from sentence_transformers import SentenceTransformer
 from tenacity import retry, wait_exponential
 from pathlib import Path
 import os
@@ -16,8 +15,9 @@ load_dotenv(override=True)
 MODEL = "openai/gpt-oss-120b"
 BASE_URL = "https://api.groq.com/openai/v1"
 
-DB_NAME = str(Path(__file__).parent.parent / "preprocessed_db")
-collection_name = "docs"
+ROOT_DIR = Path(__file__).parent.parent
+DB_NAME = str(ROOT_DIR / "preprocessed_db")
+DEMO_DB_NAME = str(ROOT_DIR / "demo_db")
 
 RETRIEVAL_K = 20
 FINAL_K = 10
@@ -30,12 +30,49 @@ groq_client = OpenAI(
     base_url=BASE_URL
 )
 
-# HuggingFace embedding model (same as ingest.py — must match)
-embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
 
-# ChromaDB
-chroma = PersistentClient(path=DB_NAME)
-collection = chroma.get_or_create_collection(collection_name)
+# -----------------------------
+# EMBEDDING LOADER (PyTorch or Lightweight ONNX fallback for cloud free tier)
+# -----------------------------
+def _build_embedder():
+    use_lightweight = os.getenv("LIGHTWEIGHT_EMBEDDINGS", "0") == "1"
+    if not use_lightweight:
+        try:
+            from sentence_transformers import SentenceTransformer
+
+            st_model = SentenceTransformer("all-MiniLM-L6-v2")
+            return lambda text: st_model.encode([text]).tolist()[0]
+        except ImportError:
+            pass
+
+    from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+
+    ef = DefaultEmbeddingFunction()
+    return lambda text: [float(x) for x in ef([text])[0]]
+
+
+_embed_query = _build_embedder()
+
+
+# -----------------------------
+# CHROMADB STORE (prefer local preprocessed_db, fallback to pre-built demo_db)
+# -----------------------------
+def _load_collection():
+    primary_client = PersistentClient(path=DB_NAME)
+    primary_col = primary_client.get_or_create_collection("docs")
+    if primary_col.count() > 0:
+        return primary_col
+
+    if Path(DEMO_DB_NAME).exists():
+        demo_client = PersistentClient(path=DEMO_DB_NAME)
+        demo_col = demo_client.get_or_create_collection("langchain")
+        if demo_col.count() > 0:
+            return demo_col
+
+    return primary_col
+
+
+collection = _load_collection()
 
 # -----------------------------
 # SYSTEM PROMPT
@@ -95,7 +132,7 @@ IMPORTANT: Respond ONLY with the search query, nothing else.
 # RETRIEVAL
 # -----------------------------
 def fetch_context_unranked(question):
-    vector = embedding_model.encode([question]).tolist()[0]
+    vector = _embed_query(question)
     results = collection.query(query_embeddings=[vector], n_results=RETRIEVAL_K)
     chunks = []
     for doc, meta in zip(results["documents"][0], results["metadatas"][0]):

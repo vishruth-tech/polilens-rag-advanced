@@ -133,6 +133,19 @@ Open your browser at `http://127.0.0.1:7860`.
 
 ---
 
+## 📊 Retrieval Evaluation Benchmark (12 Queries)
+
+Evaluated via `eval.py` across 12 direct and multi-turn conversational queries over the 76-document / 970-chunk ChromaDB index (`all-MiniLM-L6-v2`):
+
+| Pipeline | Top-1 | Hit@5 | Hit@10 | MRR@10 |
+|---|---|---|---|---|
+| **Baseline** (Single-Query Vector Search, $K=10$) | 75.0% (9/12) | 83.3% (10/12) | 91.7% (11/12) | 0.792 |
+| **PoliLens Advanced** (Rewrite + Dual Retrieval + LLM Re-Ranker) | 75.0% (9/12) | **91.7% (11/12)** | 91.7% (11/12) | **0.806** |
+
+> On multi-turn follow-ups with implicit pronouns (e.g., *"What did her 2021 performance review say about remote work?"*), the baseline missed the source completely while the rewrite + re-ranking pipeline retrieved it at Rank 3.
+
+---
+
 ## 📊 Sample Retrieval Walkthrough
 
 ```

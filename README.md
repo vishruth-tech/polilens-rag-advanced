@@ -1,5 +1,7 @@
 # 🧠 Contextual RAG with Dual Retrieval & LLM Re-ranking
 
+> 🌐 **Live Demo:** [polilens-rag-advanced.onrender.com](https://polilens-rag-advanced.onrender.com) *(Free tier may take ~30–50s to wake on first load)*
+
 An enterprise-grade **Advanced Retrieval-Augmented Generation (RAG)** pipeline designed to eliminate hallucinations, solve vocabulary mismatch, and maximize context precision. Built on high-performance open-weights models via **Groq**, **ChromaDB**, **HuggingFace SentenceTransformers**, and an interactive **Gradio** interface.
 
 ---

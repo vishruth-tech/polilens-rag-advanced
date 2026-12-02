@@ -2,37 +2,44 @@ from openai import OpenAI
 from dotenv import load_dotenv
 from chromadb import PersistentClient
 from pydantic import BaseModel, Field
-from tenacity import retry, wait_exponential
+from tenacity import retry, stop_after_attempt, wait_exponential
 from pathlib import Path
 import os
 import json
+import time
 
 load_dotenv(override=True)
 
 # -----------------------------
 # CONFIG
 # -----------------------------
-MODEL = "openai/gpt-oss-120b"
+MODEL = os.getenv("RAG_MODEL", "openai/gpt-oss-120b")
+REWRITE_MODEL = os.getenv("REWRITE_MODEL", "openai/gpt-oss-20b")
 BASE_URL = "https://api.groq.com/openai/v1"
 
 ROOT_DIR = Path(__file__).parent.parent
 DB_NAME = str(ROOT_DIR / "preprocessed_db")
 DEMO_DB_NAME = str(ROOT_DIR / "demo_db")
 
-RETRIEVAL_K = 20
-FINAL_K = 10
+RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "12"))
+FINAL_K = int(os.getenv("FINAL_K", "6"))
 
-wait = wait_exponential(multiplier=1, min=10, max=240)
+retry_policy = dict(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=4),
+    reraise=True,
+)
 
 # Groq client
 groq_client = OpenAI(
     api_key=os.getenv("GROQ_API_KEY"),
-    base_url=BASE_URL
+    base_url=BASE_URL,
+    timeout=30.0,
 )
 
 
 # -----------------------------
-# EMBEDDING LOADER (PyTorch or Lightweight ONNX fallback for cloud free tier)
+# EMBEDDING LOADER (PyTorch or Lightweight ONNX cached locally)
 # -----------------------------
 def _build_embedder():
     use_lightweight = os.getenv("LIGHTWEIGHT_EMBEDDINGS", "0") == "1"
@@ -45,9 +52,15 @@ def _build_embedder():
         except ImportError:
             pass
 
-    from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+    from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
 
-    ef = DefaultEmbeddingFunction()
+    cache_dir = ROOT_DIR / "model_cache" / "all-MiniLM-L6-v2"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    ONNXMiniLM_L6_V2.DOWNLOAD_PATH = cache_dir
+
+    ef = ONNXMiniLM_L6_V2()
+    # Warm up ONNX model at startup so first user query is fast
+    ef(["warmup"])
     return lambda text: [float(x) for x in ef([text])[0]]
 
 
@@ -107,10 +120,10 @@ class RankOrder(BaseModel):
 # -----------------------------
 # QUERY REWRITING
 # -----------------------------
-@retry(wait=wait)
+@retry(**retry_policy)
 def rewrite_query(question, history=[]):
     message = f"""
-You are helping search a Knowledge Base about PoliLens insurance company.
+You are helping search a Knowledge Base about PoliLens / Insurellm insurance company.
 
 Conversation history:
 {history}
@@ -122,8 +135,9 @@ Rewrite this as a short, specific search query most likely to find relevant cont
 IMPORTANT: Respond ONLY with the search query, nothing else.
 """
     response = groq_client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "user", "content": message}]
+        model=REWRITE_MODEL,
+        messages=[{"role": "user", "content": message}],
+        max_tokens=80,
     )
     return response.choices[0].message.content.strip()
 
@@ -152,7 +166,7 @@ def merge_chunks(chunks1, chunks2):
 # -----------------------------
 # RERANKING
 # -----------------------------
-@retry(wait=wait)
+@retry(**retry_policy)
 def rerank(question, chunks):
     user_prompt = f"Question: {question}\n\nRank these chunks by relevance (most relevant first). Return only the list of chunk IDs.\n\n"
     for index, chunk in enumerate(chunks):
@@ -187,24 +201,25 @@ def rerank(question, chunks):
 # FETCH CONTEXT (FULL PIPELINE)
 # -----------------------------
 def fetch_context(original_question, history=[]):
-    # Step 1: Rewrite query
+    t0 = time.perf_counter()
     rewritten = rewrite_query(original_question, history)
-    print(f"Rewritten query: {rewritten}")
+    t1 = time.perf_counter()
 
-    # Step 2: Dual retrieval
     chunks1 = fetch_context_unranked(original_question)
     chunks2 = fetch_context_unranked(rewritten)
     chunks = merge_chunks(chunks1, chunks2)
+    t2 = time.perf_counter()
 
-    # Step 3: Rerank
     reranked = rerank(original_question, chunks)
+    t3 = time.perf_counter()
+    print(f"[RAG] rewrite={t1-t0:.2f}s retrieve={t2-t1:.2f}s rerank={t3-t2:.2f}s chunks={len(chunks)}", flush=True)
     return reranked[:FINAL_K]
 
 
 # -----------------------------
 # ANSWER QUESTION
 # -----------------------------
-@retry(wait=wait)
+@retry(**retry_policy)
 def answer_question(question: str, history: list[dict] = []) -> tuple[str, list]:
     chunks = fetch_context(question, history)
 
@@ -221,9 +236,11 @@ def answer_question(question: str, history: list[dict] = []) -> tuple[str, list]
         + [{"role": "user", "content": question}]
     )
 
+    t0 = time.perf_counter()
     response = groq_client.chat.completions.create(
         model=MODEL,
         messages=messages
     )
+    print(f"[RAG] generate={time.perf_counter()-t0:.2f}s", flush=True)
 
     return response.choices[0].message.content, chunks

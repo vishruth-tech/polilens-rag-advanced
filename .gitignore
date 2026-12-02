@@ -9,6 +9,7 @@ env/
 # Vector databases & temporary indices
 preprocessed_db/
 vector_db/
+model_cache/
 *.chroma
 
 # Python cache & compiled files

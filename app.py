@@ -35,10 +35,18 @@ def chat(history):
     last_message = history[-1]["content"]
     prior = history[:-1]
 
-    answer, context = answer_question(last_message, prior)
-
-    history.append({"role": "assistant", "content": answer})
-    return history, format_context(context)
+    try:
+        answer, context = answer_question(last_message, prior)
+        history.append({"role": "assistant", "content": answer})
+        return history, format_context(context)
+    except Exception as exc:
+        history.append(
+            {
+                "role": "assistant",
+                "content": f"⚠️ Error generating response: `{type(exc).__name__}: {exc}`",
+            }
+        )
+        return history, "*No context retrieved due to an error. Check server logs / GROQ_API_KEY.*"
 
 
 def main():
